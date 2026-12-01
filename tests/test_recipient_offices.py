@@ -272,7 +272,7 @@ class RecipientOfficesTests(unittest.TestCase):
             )
         self.assertEqual(request.call_args.kwargs["json"]["include_personal"], 1)
 
-        response = Mock(status_code=200)
+        response = Mock(status_code=200, headers={"Content-Length": "0"})
         response.iter_content.return_value = []
         destination = self.root / "archivo.pdf"
         with patch.object(client, "_send_with_retries", return_value=response) as send:

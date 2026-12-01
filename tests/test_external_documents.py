@@ -309,7 +309,7 @@ class FileLayoutTests(unittest.TestCase):
         )
         messages: list[str] = []
 
-        stats = run_file_download(options, log=messages.append, stopped=lambda: True)
+        stats = run_file_download(options, log=messages.append, stopped=lambda: not (self.root / legacy).exists())
 
         new_path = Path(self._tasks()[3])
         self.assertEqual(stats.files_moved, 1)

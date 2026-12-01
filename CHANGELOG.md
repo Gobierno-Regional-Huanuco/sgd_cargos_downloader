@@ -2,6 +2,37 @@
 
 Este proyecto sigue [Versionado Semantico](https://semver.org/lang/es/).
 
+## 0.3.0-rc.1 - 2026-12-01
+
+Version candidata con descargas por lotes v1 y reanudacion local optimizada.
+
+### Agregado en 0.3.0-rc.1
+
+- Descargas secuenciales de hasta 10 archivos por ZIP, con validacion de
+  manifiesto, contexto, CRC, tamano real y SHA-256 antes de incorporar archivos.
+- Deteccion de capacidades con diagnostico visible y alternativa individual
+  para servidores sin soporte o archivos que superan el limite de un lote.
+- Division de paquetes grandes, reintentos limitados y esperas segun cuotas.
+
+### Corregido en 0.3.0-rc.1
+
+- Los archivos ya validos se verifican localmente sin solicitudes HTTP,
+  reutilizando SQLite y agrupando escrituras y mensajes de omitidos.
+- El tamano historico file_size ya no rechaza transferencias correctas. El
+  catalogo conserva tamano verificado, hash y procedencia para evitar repeticiones.
+- El progreso informa fases, bytes y esperas; cancelar conserva el avance real
+  y no presenta una descarga incompleta como finalizada.
+
+### Compatibilidad y limites
+
+- La migracion del catalogo agrega columnas sin borrar archivos ni estados.
+  Se conservan destinos, organizacion por usuario y descarga individual.
+- No hay reanudacion parcial de ZIP ni cancelacion inmediata de llamadas
+  bloqueadas. Los limites del servidor siguen aplicando.
+- Prueba real de lotes confirmada por el operador antes de publicar la candidata.
+- Al actualizar, conservar sgd_service.json y los datos locales; reemplazar
+  el ejecutable. No restaurar una base antigua sobre la base migrada.
+
 ## 0.2.0-rc.1 - 2026-11-03
 
 Segunda version candidata: reporte unico filtrable por origen y usuario, y

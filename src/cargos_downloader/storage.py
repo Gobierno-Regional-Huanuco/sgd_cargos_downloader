@@ -4,7 +4,7 @@ import json
 import re
 import sqlite3
 from collections import Counter, defaultdict
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -100,10 +100,10 @@ def file_catalog_path(output_dir: Path) -> Path:
     return output_dir / "descargas_archivos.sqlite"
 
 
-def init_file_catalog(output_dir: Path) -> Path:
+def init_file_catalog(output_dir: Path, *, connection: sqlite3.Connection | None = None) -> Path:
     path = file_catalog_path(output_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path)) as connection:
+    with nullcontext(connection) if connection is not None else closing(sqlite3.connect(path)) as connection:
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute(
             """
@@ -126,15 +126,32 @@ def init_file_catalog(output_dir: Path) -> Path:
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_file_downloads_status ON file_downloads (status)"
         )
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(file_downloads)")}
+        for name, kind in (("verified_size", "INTEGER"), ("verified_sha256", "TEXT"),
+                           ("verification_source", "TEXT")):
+            if name not in columns:
+                connection.execute(f"ALTER TABLE file_downloads ADD COLUMN {name} {kind}")
         connection.commit()
     return path
 
 
-def upsert_file_download_tasks(output_dir: Path, tasks: list[dict[str, Any]]) -> None:
-    path = init_file_catalog(output_dir)
+@contextmanager
+def file_catalog_session(output_dir: Path):
+    """One catalog connection per worker; callers bound their own transactions."""
+    path = file_catalog_path(output_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as connection:
+        init_file_catalog(output_dir, connection=connection)
+        yield connection
+
+
+def upsert_file_download_tasks(
+    output_dir: Path, tasks: list[dict[str, Any]], *, connection: sqlite3.Connection | None = None,
+) -> None:
+    path = file_catalog_path(output_dir) if connection is not None else init_file_catalog(output_dir)
     if not tasks:
         return
-    with closing(sqlite3.connect(path)) as connection:
+    with nullcontext(connection) if connection is not None else closing(sqlite3.connect(path)) as connection:
         connection.executemany(
             """
             INSERT INTO file_downloads (
@@ -146,6 +163,18 @@ def upsert_file_download_tasks(output_dir: Path, tasks: list[dict[str, Any]]) ->
                 :expected_size, 'pendiente', CURRENT_TIMESTAMP
             )
             ON CONFLICT(relative_path) DO UPDATE SET
+                verified_size = CASE WHEN file_downloads.file_id IS excluded.file_id
+                    AND file_downloads.document_id IS excluded.document_id
+                    AND file_downloads.master_id IS excluded.master_id
+                    THEN file_downloads.verified_size ELSE NULL END,
+                verified_sha256 = CASE WHEN file_downloads.file_id IS excluded.file_id
+                    AND file_downloads.document_id IS excluded.document_id
+                    AND file_downloads.master_id IS excluded.master_id
+                    THEN file_downloads.verified_sha256 ELSE NULL END,
+                verification_source = CASE WHEN file_downloads.file_id IS excluded.file_id
+                    AND file_downloads.document_id IS excluded.document_id
+                    AND file_downloads.master_id IS excluded.master_id
+                    THEN file_downloads.verification_source ELSE NULL END,
                 file_id = excluded.file_id,
                 document_id = excluded.document_id,
                 master_id = excluded.master_id,
@@ -153,6 +182,12 @@ def upsert_file_download_tasks(output_dir: Path, tasks: list[dict[str, Any]]) ->
                 mime_type = excluded.mime_type,
                 expected_size = excluded.expected_size,
                 last_seen_at = CURRENT_TIMESTAMP
+            WHERE file_downloads.file_id IS NOT excluded.file_id
+               OR file_downloads.document_id IS NOT excluded.document_id
+               OR file_downloads.master_id IS NOT excluded.master_id
+               OR file_downloads.file_name IS NOT excluded.file_name
+               OR file_downloads.mime_type IS NOT excluded.mime_type
+               OR file_downloads.expected_size IS NOT excluded.expected_size
             """,
             tasks,
         )
@@ -166,21 +201,42 @@ def mark_file_download(
     status: str,
     error: str | None = None,
     attempted: bool = False,
+    connection: sqlite3.Connection | None = None,
+    commit: bool = True,
 ) -> None:
-    path = init_file_catalog(output_dir)
-    with closing(sqlite3.connect(path)) as connection:
+    path = file_catalog_path(output_dir) if connection is not None else init_file_catalog(output_dir)
+    with nullcontext(connection) if connection is not None else closing(sqlite3.connect(path)) as connection:
         connection.execute(
             """
             UPDATE file_downloads
             SET status = ?,
                 attempts = attempts + ?,
                 last_error = ?,
-                downloaded_at = CASE WHEN ? = 'descargado' THEN CURRENT_TIMESTAMP ELSE downloaded_at END
-            WHERE relative_path = ?
+                downloaded_at = CASE WHEN ? = 'descargado'
+                    AND (? OR status != 'descargado' OR downloaded_at IS NULL)
+                    THEN CURRENT_TIMESTAMP ELSE downloaded_at END
+            WHERE relative_path = ? AND (status IS NOT ? OR last_error IS NOT ? OR ?
+                OR (? = 'descargado' AND downloaded_at IS NULL))
             """,
-            (status, int(attempted), error, status, relative_path),
+            (status, int(attempted), error, status, int(attempted), relative_path,
+             status, error, int(attempted), status),
         )
-        connection.commit()
+        if commit:
+            connection.commit()
+
+
+def record_verified_file(connection: sqlite3.Connection, relative_path: str,
+                         size: int, sha256: str | None, source: str) -> None:
+    connection.execute(
+        "UPDATE file_downloads SET verified_size=?, verified_sha256=?, verification_source=? "
+        "WHERE relative_path=?", (size, sha256, source, relative_path),
+    )
+
+
+def verified_file_sizes(connection: sqlite3.Connection) -> dict[str, int]:
+    return dict(connection.execute(
+        "SELECT relative_path, verified_size FROM file_downloads WHERE verified_size IS NOT NULL"
+    ))
 
 
 def file_download_sources(
@@ -279,9 +335,11 @@ def registrant_names(db_path: Path, *, period: int, scope: str, depe_id: int) ->
     return names
 
 
-def file_download_entries(output_dir: Path) -> list[dict[str, Any]]:
-    path = init_file_catalog(output_dir)
-    with closing(sqlite3.connect(path)) as connection:
+def file_download_entries(
+    output_dir: Path, *, connection: sqlite3.Connection | None = None,
+) -> list[dict[str, Any]]:
+    path = file_catalog_path(output_dir) if connection is not None else init_file_catalog(output_dir)
+    with nullcontext(connection) if connection is not None else closing(sqlite3.connect(path)) as connection:
         connection.row_factory = sqlite3.Row
         return [
             dict(row)
@@ -291,10 +349,13 @@ def file_download_entries(output_dir: Path) -> list[dict[str, Any]]:
         ]
 
 
-def rename_file_download(output_dir: Path, old_relative_path: str, new_relative_path: str) -> None:
+def rename_file_download(
+    output_dir: Path, old_relative_path: str, new_relative_path: str,
+    *, connection: sqlite3.Connection | None = None,
+) -> None:
     """Mueve la identidad de un adjunto ya descargado a su nueva ruta relativa."""
-    path = init_file_catalog(output_dir)
-    with closing(sqlite3.connect(path)) as connection:
+    path = file_catalog_path(output_dir) if connection is not None else init_file_catalog(output_dir)
+    with nullcontext(connection) if connection is not None else closing(sqlite3.connect(path)) as connection:
         connection.execute(
             "DELETE FROM file_downloads WHERE relative_path = ?",
             (new_relative_path,),

@@ -95,6 +95,23 @@ tipo, tamano esperado, estado, intentos, ultimo error y fechas.
 
 Los estados son `pendiente`, `descargado` y `error`. Un archivo existente con
 tamano valido se registra como descargado aunque no se transfiera de nuevo.
+Si ya consta como descargado sin error y con fecha, verificarlo no modifica la
+fila ni `downloaded_at`. `last_seen_at` se establece al insertar o cambiar los
+metadatos del destino; no se renueva por una verificacion sin cambios.
+El worker reutiliza una conexion al catalogo. La verificacion confirma cambios
+cada 500 destinos y al finalizar o cancelar; cada transferencia terminada
+confirma su resultado antes de continuar. No mantiene una transaccion de
+escritura abierta durante una descarga HTTP. La base documental permanece en
+version 7; el catalogo independiente migra por inspeccion de columnas.
+
+El catalogo agrega `verified_size`, `verified_sha256` y `verification_source`
+(`batch_v1` o `individual`). Se completan solo tras una transferencia validada;
+no se inventan para archivos historicos. El tamano verificado prevalece sobre
+`expected_size` en futuras comprobaciones locales. La identidad por destino,
+archivo, documento y principal debe conservarse para reutilizar esos datos; un
+cambio de identidad los invalida. El hash se calcula al transferir, no en cada
+verificacion masiva. No detecta cambios remotos posteriores sin volver a consultar
+el contenido. La migracion agrega columnas sin borrar estados ni archivos.
 Si la ruta calculada de un adjunto cambia, por ejemplo al ubicarlo en
 `_EXTERNOS` o `_PERSONALES`, la fila con el mismo `file_id`, `document_id` y
 `master_id` cambia su `relative_path` cuando el archivo se mueve localmente.

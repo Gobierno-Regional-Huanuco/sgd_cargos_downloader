@@ -837,7 +837,9 @@ class MainWindow(QMainWindow):
     def cancel_download(self) -> None:
         if self.worker:
             self.worker.stop()
-            self._append_log("Cancelando al finalizar la operación actual.")
+            self.cancel_button.setEnabled(False)
+            self.progress.setFormat("Cancelando; esperando que termine la operacion en curso")
+            self._append_log("Cancelacion solicitada. Una operacion de red o disco bloqueada debe retornar primero.")
 
     def _release_worker(self) -> None:
         if self.worker:
@@ -871,20 +873,24 @@ class MainWindow(QMainWindow):
 
     def _file_download_completed(self, stats) -> None:
         self._release_worker()
-        if stats.files_failed:
+        if stats.cancelled:
+            self._set_progress_error()
+        elif stats.files_failed:
             self._set_progress_error()
         else:
             self._set_progress_done()
         if stats.files_total:
             self.progress.setRange(0, stats.files_total)
-            self.progress.setValue(stats.files_total)
-            self.progress.setFormat(f"{stats.files_total}/{stats.files_total} - Archivos revisados")
+            completed = stats.files_skipped + stats.files_downloaded + stats.files_failed
+            self.progress.setValue(completed)
+            state = "Cancelado" if stats.cancelled else "Archivos revisados"
+            self.progress.setFormat(f"{completed}/{stats.files_total} - {state}")
         else:
             self.progress.setRange(0, 1)
             self.progress.setValue(1)
             self.progress.setFormat("0/0 - Sin archivos adjuntos")
         self._append_log(
-            "Archivos finalizados. "
+            ("Archivos cancelados. " if stats.cancelled else "Archivos finalizados. ") +
             f"Descargados: {stats.files_downloaded}, "
             f"omitidos: {stats.files_skipped}, reubicados: {stats.files_moved}, "
             f"errores: {stats.files_failed}."
@@ -897,6 +903,7 @@ class MainWindow(QMainWindow):
         self._set_progress_running()
         if total <= 0:
             self.progress.setRange(0, 0)
+            self.progress.setFormat(label)
             return
         self.progress.setRange(0, total)
         self.progress.setValue(min(processed, total))

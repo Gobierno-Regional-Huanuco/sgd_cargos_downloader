@@ -21,6 +21,8 @@ el token en disco.
 | GET | `/api/cargos/documentos` | Bearer | consulta | SGD | Listar documentos del contexto paginado |
 | POST | `/api/cargos/documentos/relacionados/batch` | Bearer | consulta | SGD | Obtener relacionados de un lote de principales |
 | GET | `/api/cargos/archivos/{file_id}/download` | Bearer | consulta | SGD | Descargar un adjunto autorizado por streaming |
+| GET | `/api/cargos/archivos/download/batch` | Bearer | consulta | SGD | Negociar capacidades de lotes v1 |
+| POST | `/api/cargos/archivos/download/batch` | Bearer | consulta | SGD | Recibir ZIP de adjuntos autorizados por elemento |
 
 La aplicacion no es autoridad canonica de ninguna de estas rutas y no emite
 mutaciones de documentos. Login y logout son acciones porque no representan un
@@ -73,9 +75,63 @@ recurso local gestionado por esta aplicacion.
   descarga de archivos para conservar el mismo contexto de autorizacion.
 - La descarga de un relacionado incluye `master_id` para que el SGD valide el
   acceso al principal.
-- El cliente reintenta unicamente `429`. Un `404` al descargar puede indicar que
+- Las consultas e individuales reintentan `429`. Un `404` al descargar puede indicar que
   el archivo no esta disponible en el storage del backend.
+- La verificacion de adjuntos existentes es exclusivamente local. El cliente
+  HTTP se crea solo si quedan destinos faltantes o con tamano distinto.
+- Durante descargas se notifican bytes recibidos y espera restante de `429`.
+  Esta espera comprueba cancelacion cada 0,1 segundos; el streaming la comprueba
+  entre bloques. La descarga individual sigue usando el timeout de 120 segundos
+  del worker (no es un plazo total de descarga). Se cierra la respuesta al salir
+  y la sesion al terminar la cola. El GET individual conserva ruta y permisos.
 
 El detalle de los campos remotos no se duplica aqui porque el contrato fuente
 vive en el SGD. La representacion local y sus relaciones estan documentadas en
 [modelo-datos.md](modelo-datos.md).
+
+## Lotes v1
+
+El cliente negocia capacidades solo cuando quedan pendientes. Exige version y
+cabecera `X-Cargo-Batch-Version: 1`, `available` booleano y limites positivos.
+Usa hasta `min(10, max_files)` elementos, sin concurrencia. `available=false`
+permite descarga individual; 404/405 requiere confirmar `/me` correctamente.
+401/403, 429, 5xx o version desconocida no se interpretan como servidor antiguo.
+El detalle de acciones registra el HTTP de capacidades, compatibilidad de la
+cabecera de version, available, limites validos y motivo de alternativa individual.
+Para 404/405 registra ademas el resultado de la comprobacion de /me. No imprime
+tokens, JSON completo ni datos de identidad de /me; las sugerencias de diagnostico
+no confirman por si solas un problema de despliegue o de ZipArchive.
+
+El POST envia `context: {scope, depe_id, include_personal}` e `items` ordenados
+con `request_id`, `file_id`, `master_id` (null si no corresponde). La correlacion
+es por elemento, nunca por file_id solamente. Accept acepta ZIP/JSON y
+Accept-Encoding solicita identity. El servidor sigue siendo autoridad de permisos.
+
+Un 200 debe ser application/zip, version 1 y Content-Length valido. El cliente
+limita el ZIP al menor entre max_archive_bytes y 512 MiB; el contenido al menor
+entre max_bytes y 512 MiB. No admite codificacion externa. El manifiesto unico
+esta limitado a 1 MiB y debe coincidir con contexto, indices, IDs, conteos y suma
+de tamanos. Solo acepta manifest.json y las entradas files/0000.bin, etc., de
+los exitos; rechaza duplicados, extras, enlaces y cifrado. Valida CRC, SHA-256 y
+size_bytes de todos los exitos antes de instalar archivos. No usa extractall.
+
+declared_size_bytes/file_size es historico. size_bytes y sha256 validan el lote;
+Content-Length valida el ZIP completo. En GET individual se valida Content-Length
+cuando existe y se calcula un hash local, sin compararlo con file_size historico.
+
+Los errores individuales not_found_or_forbidden y file_missing se registran;
+read_error se reintenta una vez, conservando exitos. Un 413 batch_too_large divide
+el lote; con un solo elemento usa GET individual. Otros errores globales detienen
+la cola. Lotes realizan hasta tres intentos ante 429, 500/502/503/504 o fallo de
+red, con Retry-After y jitter o espera progresiva; no reintentan 401/403/422.
+Los reintentos no recuperan trabajos anteriores y consumen nueva cuota.
+
+Entre lotes se espera segun requests_per_minute y bytes_per_minute anunciados;
+otra sesion del usuario aun puede causar 429. La espera es cancelable. El timeout
+de conexion es 30 s y el de lectura es prepare_seconds + send_seconds + 30,
+limitado localmente a 600 s. No es un plazo total ni permite interrumpir una
+llamada bloqueada. No hay soporte Range ni cancelacion remota explicita.
+
+El ZIP y archivos preparados usan temporales locales, limpiados al salir. Cada
+destino se reemplaza atomicamente desde un temporal en su propia carpeta, y se
+confirma en el catalogo individualmente. Cancelar conserva los ya incorporados.

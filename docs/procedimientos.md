@@ -150,6 +150,28 @@ esa ausencia como conformidad.
 
 ## Prueba Manual Minima
 
+Para lotes ejecutar tambien `python -m unittest discover -s tests -p test_batch_download.py`.
+Con el backend desplegado iniciar desde `scripts/run_dev.ps1`, usar el mismo
+contexto y pulsar Descargar archivos. Confirmar el log de modo lotes de hasta 10,
+recepcion, validacion y resultados. Repetir: los archivos validados deben omitirse
+aunque file_size historico difiera. Probar cancelacion y reanudacion. Esperas de
+cuota son normales; defaults del servidor admiten seis lotes por minuto. El
+ejecutable distribuido requiere una construccion posterior para incluir cambios.
+
+Para validar la descarga de archivos optimizada, ejecutar primero
+`python -m unittest discover -s tests -p test_file_download.py` con el entorno
+activado y `PYTHONPATH=src`. Usa HTTP simulado y archivos temporales: comprueba
+cero solicitudes con existentes validos, pendientes mixtos, conexiones y
+transacciones del catalogo, fechas estables, cancelacion, `429` y parciales.
+
+En una prueba real, conservar el mismo contexto y registrar el tiempo del
+resumen `Verificacion local`, omitidos y pendientes. Repetir sin cambios: los
+existentes validos no deben provocar solicitudes ni renovar fechas. Revisar el
+motivo de cada descarga inesperada. Cancelar durante verificacion y durante una
+transferencia; comprobar que no muestra el total como finalizado y que reanudar
+conserva los archivos validos. El limite de operaciones bloqueantes esta en
+[pendientes](06-pendientes-y-riesgos.md).
+
 1. Iniciar sin `sgd_service.json` y registrar una URL valida.
 2. Iniciar sesion y comprobar oficinas y alcances permitidos.
 3. Descargar registros de un periodo y verificar el progreso.

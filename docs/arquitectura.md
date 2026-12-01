@@ -37,6 +37,8 @@ Usuario
 | `api.py` | Autenticacion y transporte HTTP con reintentos de 429 | No interpreta exportacion ni guarda datos locales |
 | `downloader.py` | Sincronizacion paginada, relaciones por lote y descarga reanudable | No dibuja UI |
 | `storage.py` | Esquema SQLite, migracion, contexto y catalogo de archivos | No conoce widgets ni credenciales |
+| `batch_download.py` | Cola secuencial, division de lotes e incorporacion por destino | Transporte delegado al cliente HTTP |
+| `batch_archive.py` | Validacion ZIP, manifiesto, CRC y SHA-256 | No adopta rutas remotas como destinos |
 | `excel_exporter.py` | Vista previa y XLSX de documentos principales | No consulta al SGD |
 | `classification.py` | Origen y usuario que registra de cada documento | No lee SQLite ni archivos |
 | `config.py` | Preferencias locales y URL portable del servicio | No guarda claves ni tokens |
@@ -48,8 +50,11 @@ Usuario
 2. El usuario inicia sesion ante el SGD y selecciona oficina, alcance y periodo.
 3. `Descargar registros` consulta principales por paginas y relacionados por
    lotes, guardandolos en `cargos_sgd.sqlite`.
-4. `Descargar archivos` usa los arreglos `files` guardados y actualiza
-   `descargas_archivos.sqlite` mientras descarga los pendientes.
+4. `Descargar archivos` usa los arreglos `files` guardados, verifica primero los
+   destinos locales y despues descarga solo los pendientes. Reutiliza una
+   conexion a `descargas_archivos.sqlite` y agrupa las confirmaciones locales.
+   Si quedan pendientes negocia lotes v1 de hasta 10; conserva GET individual
+   segun las reglas de compatibilidad de [api.md](api.md).
 5. `Exportar Excel` genera un unico reporte de principales por tipo documental,
    con una hoja de externos y columnas de origen y usuario que registra. La
    clasificacion compartida por Excel y adjuntos vive en `classification.py`.
@@ -68,7 +73,10 @@ periodo, alcance u oficina no debe mezclar registros de otra consulta.
 ## Concurrencia Y Recuperacion
 
 Las operaciones largas se ejecutan en `QThread`; la UI recibe senales de
-progreso y log. La cancelacion se observa entre solicitudes o archivos. Cada
+progreso y log. La verificacion limita el progreso a cinco actualizaciones por
+segundo, salvo cambios de fase, y resume omitidos cada 1000 archivos. La
+cancelacion se observa entre verificaciones, bloques de transferencia y durante
+esperas de reintento; no interrumpe llamadas de red o disco bloqueadas. Cada
 archivo se escribe primero como `.part` y el catalogo permite reanudar despues.
 
 Las decisiones funcionales estan en

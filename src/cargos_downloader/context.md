@@ -29,7 +29,17 @@ adjuntos de forma reanudable.
    bajo demanda y se cuentan en la columna correspondiente.
 3. Los relacionados se resuelven por lotes, no con una solicitud por documento.
 4. La descarga de archivos parte del inventario local `files`; no vuelve a listar
-   documentos. Debe registrar su resultado por destino fisico.
+   documentos. Primero verifica todos los destinos localmente por existencia y
+   tamano; los validos se omiten sin solicitudes HTTP. Solo los faltantes o de
+   tamano distinto forman la cola de descarga. Debe registrar su resultado por
+   destino fisico. La interfaz distingue preparacion, verificacion, guardado,
+   espera HTTP, bytes recibidos y reintentos `429`; los omitidos se resumen.
+   Se prioriza el tamano verificado previamente sobre el metadato historico.
+   Los pendientes usan lotes secuenciales de hasta 10 cuando el servidor anuncia
+   v1. Se conservan carpetas y resultados por destino, incluidos archivos
+   repetidos bajo distintos principales. Errores individuales no descartan los
+   exitos de un paquete valido; errores globales no disparan descargas masivas
+   individuales. El contrato y alternativas viven en [api.md](../../docs/api.md).
 5. Los adjuntos relacionados se guardan dentro de la carpeta de su principal y
    se prefijan con el nombre del relacionado para evitar colisiones. La
    carpeta base depende del origen del principal: oficina y sin clasificar en
@@ -84,7 +94,7 @@ adjuntos de forma reanudable.
 | Sin sesion | Login valido | Sesion activa y oficinas disponibles |
 | Sesion activa | Descargar registros | Worker sincroniza SQLite y actualiza progreso |
 | Sesion activa con base | Descargar archivos | Worker revisa y descarga tareas del catalogo |
-| Worker activo | Cancelar | Finaliza la solicitud o archivo actual y se detiene |
+| Worker activo | Cancelar | Se detiene entre verificaciones, lotes locales o bloques recibidos y durante esperas de reintento; una operacion bloqueada debe retornar primero |
 | Sesion activa | Logout o cambio de URL | Token local descartado y controles deshabilitados |
 
 ## Errores Y Recuperacion
@@ -95,6 +105,14 @@ adjuntos de forma reanudable.
 | Archivo `404` | Registrar error de tarea | Corregir storage del SGD o reintentar despues |
 | Archivo parcial | Queda con sufijo `.part` | La proxima descarga sobrescribe el destino final |
 | Cambio de contexto | Base documental distinta o limpia | Volver a sincronizar el contexto seleccionado |
+
+Una cancelacion no cuenta como error ni muestra el total como completado. Los
+resultados locales verificados se confirman antes de salir. Un archivo cancelado
+o que falle la integridad del transporte no reemplaza el destino final; el
+`.part` individual se sobrescribe al reintentar; los temporales de lotes se
+eliminan al salir. Las consultas iniciales de inventario y
+las llamadas bloqueantes de red o disco siguen sujetas a sus tiempos de retorno;
+ver [pendientes](../../docs/06-pendientes-y-riesgos.md).
 
 ## Pruebas Minimas
 

@@ -7,7 +7,8 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any, Callable
 
-from cargos_downloader.api import SgdApiClient, SgdApiError
+from cargos_downloader.api import DownloadCancelled, SgdApiClient, SgdApiError
+from cargos_downloader.batch_download import download_pending
 from cargos_downloader.classification import (
     EXTERNAL_ORIGINS,
     ORIGIN_PERSONAL,
@@ -20,6 +21,8 @@ from cargos_downloader.storage import (
     database_path,
     file_download_entries,
     file_download_sources,
+    file_catalog_session,
+    verified_file_sizes,
     init_database,
     mark_file_download,
     registrant_names,
@@ -77,6 +80,8 @@ class FileDownloadStats:
     files_failed: int = 0
     files_moved: int = 0
     catalog_file: Path | None = None
+    cancelled: bool = False
+    files_verified: int = 0
 
 
 def sanitize_filename(value: object, fallback: str = "sin_nombre") -> str:
@@ -173,10 +178,12 @@ def expected_size(file_data: dict) -> int | None:
 
 
 def should_skip(destination: Path, file_data: dict) -> bool:
-    if not destination.exists():
+    try:
+        actual_size = destination.stat().st_size
+    except FileNotFoundError:
         return False
     size = expected_size(file_data)
-    return size is None or destination.stat().st_size == size
+    return size is None or actual_size == size
 
 
 def run_download(
@@ -545,6 +552,8 @@ def run_file_download(
     if not db_path.exists():
         raise SgdApiError("No existe una base local para el contexto seleccionado.")
 
+    if progress:
+        progress(0, 0, "Preparando inventario local")
     sources = file_download_sources(
         db_path,
         period=options.period,
@@ -559,10 +568,6 @@ def run_file_download(
     )
     tasks = _file_tasks(options.output_dir, sources, options.group_size, names)
     stats = FileDownloadStats(files_total=len(tasks))
-    stats.files_moved = _relocate_downloaded_files(options.output_dir, tasks, log)
-    if stats.files_moved:
-        log(f"Archivos reubicados en su nueva carpeta sin volver a descargarlos: {stats.files_moved}.")
-    upsert_file_download_tasks(options.output_dir, tasks)
     stats.catalog_file = options.output_dir / "descargas_archivos.sqlite"
     if not tasks:
         log("No hay archivos adjuntos registrados para descargar.")
@@ -570,52 +575,92 @@ def run_file_download(
             progress(0, 0, "Sin archivos adjuntos")
         return stats
 
-    client = SgdApiClient(options.service_url, token=options.token, timeout=120)
-    log(f"Catalogo actualizado: {len(tasks)} archivos.")
-    processed = 0
-    for task in tasks:
+    last_progress = 0.0
+
+    def report(done: int, label: str, *, force: bool = False) -> None:
+        nonlocal last_progress
+        now = perf_counter()
+        if progress and (force or now - last_progress >= 0.2):
+            progress(done, stats.files_total, label)
+            last_progress = now
+
+    def check_cancelled() -> None:
         if stopped and stopped():
-            log("Descarga de archivos cancelada por el usuario.")
-            break
-        destination = options.output_dir / task["relative_path"]
-        file_data = task["file_data"]
-        try:
-            if should_skip(destination, file_data):
-                stats.files_skipped += 1
-                mark_file_download(options.output_dir, task["relative_path"], status="descargado")
-                log(f"  Omitido: {task['relative_path']}")
-            else:
-                client.download_file(
-                    task["file_id"],
-                    destination,
-                    scope=options.scope,
-                    depe_id=options.depe_id,
-                    master_id=task["master_id"],
-                    include_personal=(
-                        options.scope == "oficina" and options.include_personal_for_office
-                    ),
-                )
-                stats.files_downloaded += 1
-                mark_file_download(
-                    options.output_dir,
-                    task["relative_path"],
-                    status="descargado",
-                    attempted=True,
-                )
-                log(f"  Descargado: {task['relative_path']}")
-        except (SgdApiError, OSError) as exc:
-            stats.files_failed += 1
-            mark_file_download(
-                options.output_dir,
-                task["relative_path"],
-                status="error",
-                error=str(exc),
-                attempted=True,
+            raise DownloadCancelled()
+
+    started = perf_counter()
+    pending = []
+    try:
+        check_cancelled()
+        with file_catalog_session(options.output_dir) as connection:
+            report(0, "Revisando ubicaciones del catalogo", force=True)
+            stats.files_moved = _relocate_downloaded_files(
+                options.output_dir, tasks, log, connection=connection, stopped=stopped,
             )
-            log(f"  Error {task['file_id']}: {exc}")
-        processed += 1
-        if progress:
-            progress(processed, stats.files_total, "Descargando archivos")
+            if stats.files_moved:
+                log(f"Archivos reubicados en su nueva carpeta sin volver a descargarlos: {stats.files_moved}.")
+            check_cancelled()
+            report(0, "Guardando catalogo", force=True)
+            for offset in range(0, len(tasks), 500):
+                check_cancelled()
+                upsert_file_download_tasks(options.output_dir, tasks[offset:offset + 500], connection=connection)
+            verified_sizes = verified_file_sizes(connection)
+            log(f"Verificando {len(tasks)} archivos existentes sin consultar al servidor.")
+            try:
+                for index, task in enumerate(tasks, 1):
+                    check_cancelled()
+                    report(index - 1, f"Verificando existentes: {task['file_name']}", force=index == 1)
+                    destination = options.output_dir / task["relative_path"]
+                    try:
+                        try:
+                            actual_size = destination.stat().st_size
+                            reason = "tamano diferente"
+                        except FileNotFoundError:
+                            actual_size = None
+                            reason = "no encontrado en la ruta esperada"
+                        size = verified_sizes.get(task["relative_path"], task["expected_size"])
+                        if actual_size is not None and (size is None or actual_size == size):
+                            stats.files_skipped += 1
+                            mark_file_download(options.output_dir, task["relative_path"], status="descargado",
+                                               connection=connection, commit=False)
+                        else:
+                            pending.append((task, reason))
+                    except OSError as exc:
+                        stats.files_failed += 1
+                        mark_file_download(options.output_dir, task["relative_path"], status="error",
+                                           error=str(exc), connection=connection, commit=False)
+                        log(f"Error al verificar archivo {task['file_id']}: {exc}")
+                    stats.files_verified = index
+                    if index % 500 == 0:
+                        report(index, "Guardando catalogo", force=True)
+                        connection.commit()
+                    if index % 1000 == 0:
+                        log(f"Verificados: {index}/{len(tasks)}; omitidos: {stats.files_skipped}; pendientes: {len(pending)}.")
+            finally:
+                connection.commit()
+            log(f"Verificacion local: {perf_counter() - started:.2f}s; omitidos: {stats.files_skipped}; "
+                f"pendientes: {len(pending)}; errores: {stats.files_failed}.")
+            check_cancelled()
+            processed = stats.files_skipped + stats.files_failed
+            if not pending:
+                report(processed, "Verificacion finalizada: sin descargas", force=True)
+                return stats
+
+            # No client is constructed until all local destinations have been checked.
+            client = SgdApiClient(options.service_url, token=options.token, timeout=120)
+            try:
+                report(processed, "Consultando capacidades de descarga", force=True)
+                capabilities = client.batch_capabilities(
+                    stopped=stopped,
+                    log=log,
+                    retry_progress=lambda seconds: report(processed, f"Esperando capacidades: {seconds:.0f} s"),
+                )
+                download_pending(client, options, pending, capabilities, connection, stats, log, report, stopped)
+            finally:
+                client.session.close()
+    except DownloadCancelled:
+        stats.cancelled = True
+        log("Descarga de archivos cancelada; se conserva el avance local.")
     return stats
 
 
@@ -623,13 +668,16 @@ def _relocate_downloaded_files(
     output_dir: Path,
     tasks: list[dict[str, Any]],
     log: Callable[[str], None],
+    *,
+    connection=None,
+    stopped: Callable[[], bool] | None = None,
 ) -> int:
     """Mueve adjuntos ya descargados cuya ruta cambio (por ejemplo, a `_EXTERNOS`).
 
     La identidad del adjunto es `file_id`, `document_id` y `master_id`. Solo se
     mueve si la ruta nueva aun no existe; el catalogo conserva su estado.
     """
-    entries = file_download_entries(output_dir)
+    entries = file_download_entries(output_dir, connection=connection)
     if not entries:
         return 0
     task_paths = {task["relative_path"] for task in tasks}
@@ -642,6 +690,8 @@ def _relocate_downloaded_files(
 
     moved = 0
     for task in tasks:
+        if stopped and stopped():
+            break
         new_relative = task["relative_path"]
         destination = output_dir / new_relative
         if new_relative in catalog_paths or destination.exists():
@@ -657,7 +707,7 @@ def _relocate_downloaded_files(
             except OSError as exc:
                 log(f"  No se pudo reubicar {old_relative}: {exc}")
                 break
-            rename_file_download(output_dir, old_relative, new_relative)
+            rename_file_download(output_dir, old_relative, new_relative, connection=connection)
             candidates.remove(old_relative)
             _remove_empty_parents(source.parent, output_dir)
             moved += 1

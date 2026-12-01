@@ -2,6 +2,21 @@
 
 ## Pendientes
 
+- Validar lotes v1 contra el servidor desplegado: cuotas reales, errores
+  individuales, cancelacion TCP y segunda ejecucion con tamanos historicos
+  discrepantes. Las pruebas automaticas usan HTTP simulado, no certifican red.
+- Los lotes no ofrecen version remota consultable, reanudacion Range ni
+  cancelacion remota explicita. Los archivos historicos discrepantes requieren
+  una reconciliacion inicial; despues prevalece el tamano verificado localmente.
+
+- Verificar con el usuario la cancelacion lenta observada en el periodo 2025.
+  Ya se comprueba durante verificacion, transferencia entre bloques y espera
+  `429`, y la UI no anuncia finalizacion completa al cancelar. Sigue pendiente
+  interrumpir con rapidez consultas iniciales, preparacion del inventario y
+  llamadas bloqueantes de red o disco; medir primero la fase responsable.
+- Probar la verificacion del periodo 2025 y revisar los motivos de cualquier
+  descarga inesperada: ruta ausente o tamano distinto. Nextcloud queda fuera
+  de esta etapa del diagnostico.
 - Ejecutar pruebas manuales contra un SGD con storage real de adjuntos.
 - Confirmar con el backend que `meta.related_total` es estable entre paginas de
   un mismo lote de relacionados.

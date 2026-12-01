@@ -13,8 +13,8 @@
 
 - Usar exclusivamente `SgdApiClient` para la API SGD.
 - Enviar el token como `Authorization: Bearer`; no persistirlo.
-- Reintentar solo respuestas `429` con espera acotada. Los demas errores se
-  propagan como `SgdApiError` y se registran de forma resumida.
+- En consultas e individuales reintentar `429`. En lotes aplicar los reintentos
+  limitados de [api.md](api.md), respetando Retry-After y cancelacion.
 - No usar rutas historicas del SGD fuera de `/api/cargos`.
 
 ## Persistencia Y Archivos
@@ -24,8 +24,10 @@
   relacionados se representan mediante `document_relations`.
 - Los nombres de archivo se sanitizan para Windows y los adjuntos relacionados
   se prefijan para evitar colisiones dentro de la carpeta principal.
-- Un archivo existente es valido si el SGD no informo tamano o si coincide con
-  `file_size`.
+- Preferir el tamano verificado del catalogo para omitir archivos existentes.
+  Sin verificacion previa, conservar la comprobacion historica por `file_size`
+  o existencia si falta ese dato. Nunca rechazar una transferencia nueva por
+  discrepar del tamano historico; validar con el contrato de transporte.
 
 ## Documentacion
 
