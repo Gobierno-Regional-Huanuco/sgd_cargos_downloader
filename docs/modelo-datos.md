@@ -82,9 +82,17 @@ por eso la relacion no se guarda solo como una columna del documento.
 
 ### `metadata`
 
-Guarda la version de esquema y el contexto activo. Sus claves incluyen
-`context.period`, `context.scope` y `context.depe_id`. Cambiar el contexto hace
-que la sincronizacion reemplace la base documental activa.
+Guarda la version de esquema y la procedencia efectiva del listado: claves
+`context.period`, `context.scope`, `context.depe_id`, `context.include_personal`,
+`context.include_related`, `context.server_key` y `context.identity_key`.
+Las dos ultimas son hashes SHA-256 de URL base normalizada e identidad de login,
+no tokens. Los booleanos se guardan como `0`/`1`. No se infiere contexto de la
+respuesta HTTP. Las bases anteriores sin estas claves requieren renovar registros.
+La primera pagina obtenida correctamente reemplaza documentos y relaciones junto
+con sus metadatos en una transaccion; paginas posteriores completan la seleccion.
+Una primera solicitud fallida conserva la seleccion anterior. El catalogo de
+archivos y los adjuntos permanecen intactos. Otro servidor o identidad conocidos
+requieren otra carpeta destino para evitar reutilizar archivos de otra procedencia.
 
 ### `file_downloads`
 
@@ -118,6 +126,19 @@ Si la ruta calculada de un adjunto cambia, por ejemplo al ubicarlo en
 
 ## Integridad Y Retencion
 
+- Los lotes con errores por elemento conservan el `manifest.json` original,
+  solo despues de validar el paquete, en
+  `diagnosticos/lotes/{fecha-UTC-identificador-unico}/` junto al ejecutable o,
+  en desarrollo, en el directorio de trabajo (raiz del proyecto al usar
+  `run_dev.ps1`). Queda separado de las descargas y carpetas de usuarios.
+  `solicitud.json` guarda fecha UTC, contexto e items enviados y el
+  Reg. SGD y expediente locales correlacionados por `request_id`. No agrega
+  token, credenciales, URL, cabeceras ni adjuntos. El manifiesto contiene los
+  metadatos recibidos del servidor; revisar ambos JSON antes de compartirlos.
+  No se guardan lotes totalmente exitosos, ZIP invalidos ni respuestas HTTP sin
+  manifiesto. No hay borrado automatico: el operador puede eliminar estas
+  carpetas de diagnostico cuando termine la investigacion, sin afectar SQLite
+  ni los adjuntos. Cada intento genera una carpeta distinta.
 - La aplicacion no guarda claves ni tokens en SQLite.
 - `Limpiar base` elimina solo `cargos_sgd.sqlite`; conserva adjuntos y
   `descargas_archivos.sqlite`.

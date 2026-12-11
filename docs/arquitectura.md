@@ -42,6 +42,7 @@ Usuario
 | `excel_exporter.py` | Vista previa y XLSX de documentos principales | No consulta al SGD |
 | `classification.py` | Origen y usuario que registra de cada documento | No lee SQLite ni archivos |
 | `config.py` | Preferencias locales y URL portable del servicio | No guarda claves ni tokens |
+| `request_context.py` | Instantanea inmutable, tipos y procedencia del listado | No consulta permisos remotos ni usa tokens como identidad |
 
 ## Flujo global
 
@@ -67,8 +68,12 @@ La salida activa siempre se delimita por usuario, periodo y alcance:
 {destino_raiz}\{usuario}\{periodo}\{personal|oficina}
 ```
 
-La oficina completa el contexto de cada consulta y se guarda en SQLite. Cambiar
-periodo, alcance u oficina no debe mezclar registros de otra consulta.
+La procedencia completa del listado se guarda en SQLite segun
+[modelo-datos.md](modelo-datos.md). Antes de leer la seleccion para vista previa
+o descarga, debe coincidir con el contexto activo. Cambiar periodo, alcance,
+oficina o personales exige renovar la seleccion; otro servidor o identidad
+conocidos requieren una carpeta distinta. Los workers conservan sus opciones
+inmutables, sin leer controles modificados durante una operacion.
 
 ## Concurrencia Y Recuperacion
 

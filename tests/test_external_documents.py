@@ -309,6 +309,9 @@ class FileLayoutTests(unittest.TestCase):
         )
         messages: list[str] = []
 
+        from cargos_downloader.storage import write_context
+        write_context(self.root, period=PERIOD, scope=SCOPE, depe_id=DEPE_ID,
+                      snapshot=options.context.metadata())
         stats = run_file_download(options, log=messages.append, stopped=lambda: not (self.root / legacy).exists())
 
         new_path = Path(self._tasks()[3])

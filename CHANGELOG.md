@@ -2,6 +2,32 @@
 
 Este proyecto sigue [Versionado Semantico](https://semver.org/lang/es/).
 
+## 0.4.0-rc.1 - 2026-12-11
+
+- Conserva el contexto efectivo del listado (personales, oficina, servidor e
+  identidad) y evita descargar una seleccion antigua con opciones diferentes.
+- Renueva principales y relaciones; aparta principales personales incompatibles
+  sin descartar relacionados personales autorizables bajo un principal valido.
+- Envia personales explicitamente en GET y como booleano en JSON, con opciones
+  inmutables y correlacion de errores por request_id.
+- Muestra Reg. SGD, expediente, etiquetas y colores en el detalle; aclara cuando
+  un archivo falta localmente. Ventana inicial ampliada a 1100 por 800 pixeles.
+- Conserva manifiestos de lotes con errores y su solicitud en `diagnosticos/lotes`
+  junto a la aplicacion, fuera de las carpetas de descargas.
+
+### Actualizacion a 0.4.0-rc.1
+
+- Conservar `sgd_service.json`, adjuntos y bases locales al reemplazar el exe.
+- Las bases anteriores carecen de procedencia completa: ejecutar **Descargar
+  registros** con la opcion de personales deseada antes de **Descargar archivos**.
+  Hasta renovarlas, la vista previa y la descarga quedan deshabilitadas; los
+  registros anteriores no se borran al iniciar sesion.
+- Otro servidor o identidad conocidos requieren una carpeta destino distinta.
+- No requiere cambios del servidor. La autorizacion remota sigue vigente y los
+  errores individuales restantes requieren diagnostico; no se amplian permisos.
+- Validado con 58 pruebas locales y transporte simulado. La cancelacion de una
+  llamada bloqueada sigue esperando su retorno o timeout.
+
 ## 0.3.0-rc.1 - 2026-12-01
 
 Version candidata con descargas por lotes v1 y reanudacion local optimizada.

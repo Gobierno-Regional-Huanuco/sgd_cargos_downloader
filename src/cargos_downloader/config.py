@@ -4,6 +4,7 @@ import json
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from cargos_downloader.request_context import parse_bool
 
 
 APP_DIR = Path.home() / ".sgd_cargos_downloader"
@@ -28,6 +29,10 @@ class AppConfig:
     include_related: bool = True
     include_personal_for_office: bool = False
     related_batch_size: int = 200
+
+    def __post_init__(self):
+        self.include_personal_for_office = parse_bool(self.include_personal_for_office)
+        self.include_related = parse_bool(self.include_related)
 
 
 def load_config() -> AppConfig:

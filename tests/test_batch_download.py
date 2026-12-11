@@ -10,8 +10,9 @@ from unittest.mock import Mock, patch
 
 from cargos_downloader.api import SgdApiClient, SgdApiError, DownloadCancelled
 from cargos_downloader.batch_archive import validate_archive
-from cargos_downloader.downloader import DownloadOptions, run_file_download
-from cargos_downloader.storage import init_file_catalog, file_catalog_path
+from cargos_downloader.downloader import DownloadOptions, run_file_download, _file_tasks
+from cargos_downloader.batch_download import file_label, save_failed_manifest
+from cargos_downloader.storage import init_file_catalog, file_catalog_path, write_context
 
 
 CONTEXT = {"scope": "oficina", "depe_id": 1, "include_personal": True}
@@ -42,7 +43,91 @@ class BatchTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        self.diagnostics = self.root / "app" / "diagnosticos" / "lotes"
+        config_path = patch("cargos_downloader.batch_download.service_config_path",
+                            return_value=self.root / "app" / "sgd_service.json")
+        config_path.start()
+        self.addCleanup(config_path.stop)
         self.items = [dict(request_id="r0", file_id=1, master_id=None)]
+
+    def test_task_labels_use_owner_expediente_and_distinguish_master(self):
+        master = dict(iddocumento=100, docu_idexma=900, files=[])
+        related = dict(iddocumento=200, docu_idexma=800,
+                       files=[dict(id=1, file_nombre="test.pdf")])
+        tasks = _file_tasks(self.root, [(related, 100, master)], 1000)
+        self.assertEqual(len(tasks), 1)
+        label = file_label(tasks[0])
+        self.assertIn("Reg. SGD: 200 | Expediente: 800", label)
+        self.assertIn("Reg. SGD principal: 100", label)
+        self.assertNotIn("900", label)
+        for key in ("expediente", "docu_expediente"):
+            related.pop("docu_idexma", None)
+            related[key] = "801"
+            task = _file_tasks(self.root, [(related, None, related)], 1000)[0]
+            self.assertIn("Expediente: 801", file_label(task))
+            related.pop(key)
+        related["docu_idexma"] = None
+        task = _file_tasks(self.root, [(related, None, related)], 1000)[0]
+        self.assertIn("Expediente: no disponible", file_label(task))
+        self.assertNotIn("principal:", file_label(task))
+
+    def test_batch_error_logs_document_identity_without_extra_requests(self):
+        from cargos_downloader.batch_download import download_pending
+        from cargos_downloader.downloader import FileDownloadStats
+        task = dict(relative_path="test.pdf", file_id=1, document_id=200,
+                    master_id=100, expediente="800")
+        client = Mock()
+        def failed_package(items, context, path, *args):
+            def mutate(manifest):
+                manifest.update(success_count=0, error_count=1, total_size_bytes=0)
+                manifest["results"][0] = dict(index=0, **items[0], status="error",
+                                              error={"code": "not_found_or_forbidden"})
+            make_zip(path, items, context, mutate=mutate)
+        client.download_batch.side_effect = failed_package
+        messages = []
+        options = DownloadOptions("https://sgd.invalid", "fake", self.root,
+                                  "oficina", 1, 2025, 10, 1000, True, True)
+        result = dict(status="error", error={"code": "not_found_or_forbidden"})
+        stats = FileDownloadStats(files_total=1)
+        with patch("cargos_downloader.batch_download.mark_file_download"):
+            download_pending(client, options, [(task, "faltante")], CAPS, Mock(),
+                             stats, messages.append, Mock(), None)
+        error = next(message for message in messages if message.startswith("Error archivo"))
+        self.assertIn("Reg. SGD: 200 | Expediente: 800 | Reg. SGD principal: 100", error)
+        self.assertIn("not_found_or_forbidden", error)
+        self.assertIn("sin permiso", error)
+        self.assertEqual(stats.files_failed, 1)
+        client.download_batch.assert_called_once()
+        client.download_file.assert_not_called()
+        manifests = list(self.diagnostics.glob("*/manifest.json"))
+        self.assertEqual(len(manifests), 1)
+        saved = json.loads(manifests[0].read_text(encoding="utf-8"))
+        self.assertEqual(saved["results"][0]["error"], result["error"])
+        request = json.loads(manifests[0].with_name("solicitud.json").read_text(encoding="utf-8"))
+        self.assertEqual(request["context"], CONTEXT)
+        self.assertEqual(request["items"][0]["master_id"], 100)
+        self.assertEqual(request["documents"][0],
+                         dict(request_id="r0", document_id=200, expediente="800"))
+        self.assertNotIn("fake", json.dumps(request))
+        self.assertTrue(any(str(manifests[0]) in message for message in messages))
+
+    def test_diagnostic_preserves_original_bytes_and_does_not_overwrite(self):
+        archive = self.root / "batch.zip"
+        make_zip(archive, self.items)
+        group = [(dict(document_id=200, expediente="800", token="SECRET"), "faltante")]
+        messages = []
+        for _ in range(2):
+            save_failed_manifest(archive, CONTEXT, self.items, group, messages.append)
+        manifests = list(self.diagnostics.glob("*/manifest.json"))
+        self.assertEqual(len(manifests), 2)
+        with zipfile.ZipFile(archive) as package:
+            for path in manifests:
+                self.assertEqual(path.read_bytes(), package.read("manifest.json"))
+                self.assertEqual({p.name for p in path.parent.iterdir()}, {"manifest.json", "solicitud.json"})
+                self.assertNotIn("SECRET", path.with_name("solicitud.json").read_text())
+        with patch("cargos_downloader.batch_download.mkdtemp", side_effect=PermissionError):
+            save_failed_manifest(archive, CONTEXT, self.items, group, messages.append)
+        self.assertIn("se continuara procesando", messages[-1])
 
     def test_archive_rejects_context_hash_counts_extra_and_paths(self):
         mutations = [lambda m: m.update(context={}), lambda m: m.update(success_count=0),
@@ -75,6 +160,8 @@ class BatchTests(unittest.TestCase):
                       file_data={"file_size": 999}) for i in range(count)]
         options = DownloadOptions("https://sgd.invalid", "fake", self.root, "oficina", 1, 2025,
                                   10, 1000, True, True)
+        write_context(self.root, period=2025, scope="oficina", depe_id=1,
+                      snapshot=options.context.metadata())
         client = Mock()
         client.batch_capabilities.return_value = CAPS
         client.download_batch.side_effect = side_effect or (
@@ -94,7 +181,10 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(first.files_downloaded, 11)
         self.assertEqual(second.files_skipped, 11)
         self.assertEqual([len(call.args[0]) for call in client.download_batch.call_args_list], [10, 1])
+        ids = [item["request_id"] for call in client.download_batch.call_args_list for item in call.args[0]]
+        self.assertEqual(len(set(ids)), 11)
         client.download_file.assert_not_called()
+        self.assertFalse(self.diagnostics.exists())
 
     def test_413_splits_batch(self):
         calls = []

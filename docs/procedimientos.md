@@ -150,6 +150,15 @@ esa ausencia como conformidad.
 
 ## Prueba Manual Minima
 
+Para verificar procedencia de listados ejecutar
+`python -m unittest discover -s tests -p test_listing_context.py`.
+Tras actualizar una base antigua, ejecutar primero **Descargar registros** con
+la opcion de personales deseada y luego **Descargar archivos**. Repetir cambiando
+personales: la vista previa anterior no debe reutilizarse y se requiere renovar
+el listado. Confirmar en el detalle el contexto guardado y los request_id.
+Los tests usan transporte simulado; no acreditan permisos ni relaciones reales
+del servidor. Revisar esos casos con el operador en la integracion autorizada.
+
 Para lotes ejecutar tambien `python -m unittest discover -s tests -p test_batch_download.py`.
 Con el backend desplegado iniciar desde `scripts/run_dev.ps1`, usar el mismo
 contexto y pulsar Descargar archivos. Confirmar el log de modo lotes de hasta 10,

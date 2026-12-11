@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from cargos_downloader.api import DownloadCancelled, SgdApiClient, SgdApiError
 from cargos_downloader.batch_download import download_pending
+from cargos_downloader.request_context import ListingContext, parse_bool
 from cargos_downloader.classification import (
     EXTERNAL_ORIGINS,
     ORIGIN_PERSONAL,
@@ -16,7 +17,6 @@ from cargos_downloader.classification import (
     registrant_label,
 )
 from cargos_downloader.storage import (
-    clear_database,
     context_matches,
     database_path,
     file_download_entries,
@@ -31,6 +31,7 @@ from cargos_downloader.storage import (
     upsert_documents,
     upsert_file_download_tasks,
     write_context,
+    read_context,
 )
 
 
@@ -42,7 +43,7 @@ UNKNOWN_REGISTRANT_DIR = "SIN USUARIO"
 NO_NUMBER_RANGE = "SIN NUMERO"
 
 
-@dataclass
+@dataclass(frozen=True)
 class DownloadOptions:
     service_url: str
     token: str
@@ -55,11 +56,23 @@ class DownloadOptions:
     include_related: bool
     include_personal_for_office: bool
     related_batch_size: int = 200
+    identity: str = ""
+
+    def __post_init__(self):
+        object.__setattr__(self, "include_personal_for_office", parse_bool(self.include_personal_for_office))
+        object.__setattr__(self, "include_related", parse_bool(self.include_related))
+
+    @property
+    def context(self):
+        return ListingContext(self.service_url, self.identity, self.period, self.scope, self.depe_id,
+                              self.scope == "oficina" and self.include_personal_for_office,
+                              self.include_related)
 
 
 @dataclass
 class DownloadStats:
     documents: int = 0
+    documents_excluded: int = 0
     related_documents: int = 0
     records_processed: int = 0
     records_total: int = 0
@@ -82,6 +95,7 @@ class FileDownloadStats:
     catalog_file: Path | None = None
     cancelled: bool = False
     files_verified: int = 0
+    files_excluded: int = 0
 
 
 def sanitize_filename(value: object, fallback: str = "sin_nombre") -> str:
@@ -186,6 +200,15 @@ def should_skip(destination: Path, file_data: dict) -> bool:
     return size is None or actual_size == size
 
 
+def _allowed_principal(document, options, log):
+    if (options.scope == "oficina" and not options.context.include_personal
+            and str(document.get("docu_tipo")).strip() == "1"):
+        log(f"AVISO: principal apartado antes de descargar: Reg. SGD: {_document_identifier(document)}; "
+            "docu_tipo=1 con include_personal=false. Renueve Descargar registros.")
+        return False
+    return True
+
+
 def run_download(
     options: DownloadOptions,
     log: Callable[[str], None],
@@ -193,19 +216,15 @@ def run_download(
     progress: Callable[[int, int, str], None] | None = None,
 ) -> DownloadStats:
     log("Preparando base local...")
+    previous = read_context(options.output_dir)
+    current = options.context.metadata()
+    if any(previous.get(key) and previous[key] != current[key] for key in ("server_key", "identity_key")):
+        raise SgdApiError("El destino local pertenece a otro servidor o identidad. "
+                          "Seleccione otra carpeta destino para no reutilizar sus adjuntos.")
     client = SgdApiClient(options.service_url, token=options.token, timeout=120)
     stats = DownloadStats()
-    if not context_matches(
-        options.output_dir,
-        period=options.period,
-        scope=options.scope,
-        depe_id=options.depe_id,
-    ):
-        clear_database(options.output_dir)
-        log("Base local limpiada por cambio de contexto.")
     db_path = database_path(options.output_dir)
     init_database(db_path)
-    write_context(options.output_dir, period=options.period, scope=options.scope, depe_id=options.depe_id)
     stats.database_file = db_path
     page = 1
     fecha_desde = f"{options.period}-01-01"
@@ -236,6 +255,13 @@ def run_download(
             stats.records_total = _response_total(response)
             if progress and stats.records_total:
                 progress(stats.records_processed, stats.records_total, "Consultando documentos principales")
+        if stopped and stopped():
+            break
+        if page == 1:
+            # Replace only after the first successful response, never on a failed request.
+            write_context(options.output_dir, period=options.period, scope=options.scope,
+                          depe_id=options.depe_id, snapshot=options.context.metadata(), reset_selection=True)
+            log("Renovando seleccion documental local; se conservan los adjuntos descargados.")
         documents = response.get("data", [])
         if not documents:
             break
@@ -243,6 +269,9 @@ def run_download(
         if stopped and stopped():
             break
 
+        received_count = len(documents)
+        documents = [document for document in documents if _allowed_principal(document, options, log)]
+        stats.documents_excluded += received_count - len(documents)
         saved = upsert_documents(
             db_path,
             documents,
@@ -251,7 +280,7 @@ def run_download(
             depe_id=options.depe_id,
         )
         stats.documents += saved
-        stats.records_processed += len(documents)
+        stats.records_processed += received_count
         log(f"Pagina {page}: {saved} documentos principales registrados.")
         if progress:
             progress(stats.records_processed, stats.records_total, "Documentos principales")
@@ -551,6 +580,10 @@ def run_file_download(
     db_path = database_path(options.output_dir)
     if not db_path.exists():
         raise SgdApiError("No existe una base local para el contexto seleccionado.")
+    if not context_matches(options.output_dir, period=options.period, scope=options.scope,
+                           depe_id=options.depe_id, snapshot=options.context.metadata()):
+        raise SgdApiError("El contexto del listado local es antiguo o distinto del seleccionado. "
+                          "Ejecute Descargar registros con la configuracion deseada antes de descargar archivos.")
 
     if progress:
         progress(0, 0, "Preparando inventario local")
@@ -566,8 +599,24 @@ def run_file_download(
         scope=options.scope,
         depe_id=options.depe_id,
     )
-    tasks = _file_tasks(options.output_dir, sources, options.group_size, names)
+    valid_sources, excluded_sources = [], []
+    for source in sources:
+        (valid_sources if _allowed_principal(source[2], options, log) else excluded_sources).append(source)
+    tasks = _file_tasks(options.output_dir, valid_sources, options.group_size, names)
+    valid_tasks = []
+    for task in tasks:
+        if options.context.url_agrees(task["file_data"].get("download_url"), task["master_id"]):
+            valid_tasks.append(task)
+        else:
+            log(f"AVISO: archivo apartado antes de solicitar: file_id={task['file_id']}; "
+                f"document_id={task['document_id']}; master_id={task['master_id']}; "
+                "download_url contradice el contexto guardado. Renueve Descargar registros.")
+    excluded = len(tasks) - len(valid_tasks)
+    if excluded_sources:
+        excluded += len(_file_tasks(options.output_dir, excluded_sources, options.group_size, names))
+    tasks = valid_tasks
     stats = FileDownloadStats(files_total=len(tasks))
+    stats.files_excluded = excluded
     stats.catalog_file = options.output_dir / "descargas_archivos.sqlite"
     if not tasks:
         log("No hay archivos adjuntos registrados para descargar.")
@@ -614,10 +663,10 @@ def run_file_download(
                     try:
                         try:
                             actual_size = destination.stat().st_size
-                            reason = "tamano diferente"
+                            reason = "archivo local con tamano diferente; se descargara de nuevo"
                         except FileNotFoundError:
                             actual_size = None
-                            reason = "no encontrado en la ruta esperada"
+                            reason = "archivo ausente en la carpeta local; pendiente de descargar"
                         size = verified_sizes.get(task["relative_path"], task["expected_size"])
                         if actual_size is not None and (size is None or actual_size == size):
                             stats.files_skipped += 1
@@ -767,6 +816,11 @@ def _file_tasks(
                 "relative_path": relative_path,
                 "file_id": file_id,
                 "document_id": document_id,
+                "expediente": next((str(document[key]).strip() for key in
+                                    ("docu_idexma", "expediente", "docu_expediente")
+                                    if document.get(key) is not None
+                                    and str(document[key]).strip().casefold()
+                                    not in ("", "null", "undefined")), ""),
                 "master_id": master_id,
                 "file_name": name,
                 "mime_type": str(file_data.get("file_tipo") or file_data.get("mime_type") or ""),

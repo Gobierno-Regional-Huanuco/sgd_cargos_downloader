@@ -7,3 +7,4 @@ __pycache__/
 .pytest_cache/
 gestionar-memoria-viva-proyecto
 sgd_service.json
+diagnosticos/

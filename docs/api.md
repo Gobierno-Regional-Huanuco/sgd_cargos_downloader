@@ -73,6 +73,15 @@ recurso local gestionado por esta aplicacion.
 - Cuando el alcance oficina incluye documentos personales, el consumidor
   propaga `include_personal=1` al listado, al lote de relacionados y a la
   descarga de archivos para conservar el mismo contexto de autorizacion.
+  El contexto se toma de la solicitud del listado y se valida contra su copia
+  local antes de descargar. Los GET envian `include_personal=0/1` explicitamente;
+  relacionados por lote lo envian como booleano JSON de nivel superior y la
+  descarga por lote dentro de `context`. No se agrega periodo a las descargas.
+  El cliente no consume `download_url` ni consulta un endpoint adicional para
+  listar archivos: usa `files` del listado y construye la ruta canonica por
+  `file_id`. Si una URL del catalogo declara un contexto o master contradictorio,
+  aparta la tarea y pide renovar registros. Una omision de parametros en esa URL
+  no modifica el contexto guardado; no se siguen URLs remotas con credenciales.
 - La descarga de un relacionado incluye `master_id` para que el SGD valide el
   acceso al principal.
 - Las consultas e individuales reintentan `429`. Un `404` al descargar puede indicar que
@@ -106,6 +115,9 @@ El POST envia `context: {scope, depe_id, include_personal}` e `items` ordenados
 con `request_id`, `file_id`, `master_id` (null si no corresponde). La correlacion
 es por elemento, nunca por file_id solamente. Accept acepta ZIP/JSON y
 Accept-Encoding solicita identity. El servidor sigue siendo autoridad de permisos.
+Los request_id son unicos durante cada ejecucion, incluidos lotes divididos y
+reintentos. El detalle correlaciona los errores por request_id, archivo, documento
+y principal, distinguiendolos de tareas apartadas antes de enviar una solicitud.
 
 Un 200 debe ser application/zip, version 1 y Content-Length valido. El cliente
 limita el ZIP al menor entre max_archive_bytes y 512 MiB; el contenido al menor

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from cargos_downloader.log_format import format_log
 from datetime import date
 from datetime import datetime
 from pathlib import Path
@@ -48,6 +49,7 @@ from cargos_downloader.excel_exporter import (
     report_path,
 )
 from cargos_downloader.storage import (
+    context_matches,
     clear_database,
     clear_user_databases,
     database_has_documents,
@@ -299,7 +301,7 @@ class MainWindow(QMainWindow):
         self.preview_sheets_data: list[tuple[str, int, list[list[object]]]] = []
 
         self.setWindowTitle(f"SGD Cargos Downloader {__version__}")
-        self.resize(900, 680)
+        self.resize(1100, 800)
         self._build_ui()
         self._load_config_values()
         self._set_logged_out()
@@ -541,7 +543,19 @@ class MainWindow(QMainWindow):
     def _active_database_has_data(self) -> bool:
         if not self._active_username():
             return False
-        return database_has_documents(self._active_output_dir())
+        office = self.office_combo.currentData()
+        if not office:
+            return False
+        from cargos_downloader.request_context import ListingContext
+        config = self._read_config_values()
+        scope = str(self.scope_combo.currentData() or "personal")
+        context = ListingContext(config.service_url, self._active_username(), config.period, scope,
+                                 int(office["depe_id"]),
+                                 scope == "oficina" and config.include_personal_for_office,
+                                 config.include_related)
+        output = self._active_output_dir()
+        return (database_has_documents(output) and context_matches(output, period=config.period,
+                scope=scope, depe_id=int(office["depe_id"]), snapshot=context.metadata()))
 
     def _preview_has_records(self) -> bool:
         return any(total > 0 for _name, total, _rows in self.preview_sheets_data)
@@ -556,6 +570,13 @@ class MainWindow(QMainWindow):
         self.files_button.setEnabled(logged_in and has_office and has_data and not downloading)
         self.clear_db_button.setEnabled(logged_in and has_office and has_data and not downloading)
         self.cancel_button.setEnabled(downloading)
+        if downloading:
+            self.related_button.setEnabled(False)
+        for control in (self.settings_button, self.office_combo, self.scope_combo, self.period_combo):
+            control.setEnabled(not downloading)
+        self.logout_button.setEnabled(logged_in and not downloading)
+        self.login_button.setEnabled(not logged_in and not downloading)
+        self.change_user_button.setEnabled(not logged_in and not downloading)
 
     def _sync_user_lock(self) -> None:
         has_data = user_has_local_data(self._output_root(), self._active_username())
@@ -696,6 +717,7 @@ class MainWindow(QMainWindow):
             include_related=self.config.include_related,
             include_personal_for_office=self.config.include_personal_for_office,
             related_batch_size=self.config.related_batch_size,
+            identity=self._active_username(),
         )
 
         self._set_progress_running()
@@ -706,6 +728,7 @@ class MainWindow(QMainWindow):
         self.clear_db_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self._append_log(f"Iniciando descarga de registros del periodo {self.config.period}.")
+        self._clear_preview()
         self._append_log(f"Carpeta activa: {output}")
         self._append_log("Los archivos se descargan despues, desde la base local, con 'Descargar archivos'.")
 
@@ -743,6 +766,7 @@ class MainWindow(QMainWindow):
             include_related=self.config.include_related,
             include_personal_for_office=self.config.include_personal_for_office,
             related_batch_size=self.config.related_batch_size,
+            identity=self._active_username(),
         )
         self._set_progress_running()
         self.progress.setRange(0, 0)
@@ -859,12 +883,14 @@ class MainWindow(QMainWindow):
         self._append_log(
             "Finalizado. "
             f"Documentos: {stats.documents}, "
+            f"principales apartados por incoherencia: {stats.documents_excluded}, "
             f"relacionados: {stats.related_documents}, "
             f"sin relacion: {stats.related_missing_master_id}, "
             f"relacion inconsistente: {stats.related_mismatched_relation}, "
             f"descargados: {stats.files_downloaded}, "
             f"omitidos: {stats.files_skipped}, "
-            f"errores: {stats.files_failed}."
+            f"errores: {stats.files_failed}.",
+            level="AVISO" if stats.files_failed or stats.documents_excluded else "OK",
         )
         if stats.database_file:
             self._append_log(f"Base local: {stats.database_file}")
@@ -893,7 +919,8 @@ class MainWindow(QMainWindow):
             ("Archivos cancelados. " if stats.cancelled else "Archivos finalizados. ") +
             f"Descargados: {stats.files_downloaded}, "
             f"omitidos: {stats.files_skipped}, reubicados: {stats.files_moved}, "
-            f"errores: {stats.files_failed}."
+            f"errores: {stats.files_failed}; apartados por incoherencia: {stats.files_excluded}.",
+            level="AVISO" if stats.cancelled or stats.files_failed or stats.files_excluded else "OK",
         )
         if stats.catalog_file:
             self._append_log(f"Catalogo de archivos: {stats.catalog_file}")
@@ -940,13 +967,15 @@ class MainWindow(QMainWindow):
         self.progress.setValue(max(1, total_records))
         self.progress.setFormat(f"{total_records}/{total_records}")
 
-    def _append_log(self, message: str) -> None:
-        self.log.append(message)
+    def _append_log(self, message: str, level: str | None = None) -> None:
+        plain, html = format_log(
+            message, dark=self.log.palette().base().color().lightness() < 128, level=level)
+        self.log.append(html)
         try:
             APP_DIR.mkdir(parents=True, exist_ok=True)
             timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             with LOG_FILE.open("a", encoding="utf-8") as handle:
-                handle.write(f"{timestamp} {message}\n")
+                handle.write(f"{timestamp} {plain}\n")
         except OSError:
             pass
 
@@ -970,9 +999,10 @@ class MainWindow(QMainWindow):
             self._reset_progress_empty()
             return
         db_path = database_path(self._active_output_dir(str(self.scope_combo.currentData() or "personal")))
-        if not db_path.exists():
+        if not db_path.exists() or not self._active_database_has_data():
             self._clear_preview()
             self._reset_progress_empty()
+            self.preview_status.setText("Renueve Descargar registros para el contexto seleccionado.")
             return
 
         self.related_button.setEnabled(False)

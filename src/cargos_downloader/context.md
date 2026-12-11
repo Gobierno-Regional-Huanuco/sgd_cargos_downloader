@@ -25,6 +25,17 @@ adjuntos de forma reanudable.
 
 1. La base activa pertenece a un usuario, periodo, alcance y oficina. No se
    deben mostrar ni exportar registros de otro contexto.
+   La seleccion tambien queda vinculada al servidor, personales e inclusion de
+   relacionados usados al listar. Las opciones del worker son inmutables. Un
+   cambio de seleccion invalida la vista previa y exige renovar registros si
+   la procedencia guardada no coincide; las respuestas tardias de vista previa
+   se descartan por identificador. Mientras trabaja un worker se bloquean los
+   controles de contexto, configuracion y sesion. La persistencia y compatibilidad
+   de bases antiguas se describen en [modelo-datos.md](../../docs/modelo-datos.md).
+   No se habilitan personales para resolver rechazos. En oficina con personales
+   desactivados se apartan principales de tipo 1 y sus tareas dependientes, con
+   aviso y contador separado; un relacionado personal bajo otro principal valido
+   conserva su master real. Nunca se deduce una relacion por expediente.
 2. La vista previa y el Excel muestran principales; los relacionados se abren
    bajo demanda y se cuentan en la columna correspondiente.
 3. Los relacionados se resuelven por lotes, no con una solicitud por documento.
@@ -40,6 +51,21 @@ adjuntos de forma reanudable.
    repetidos bajo distintos principales. Errores individuales no descartan los
    exitos de un paquete valido; errores globales no disparan descargas masivas
    individuales. El contrato y alternativas viven en [api.md](../../docs/api.md).
+   El detalle identifica cada pendiente y error por ID de archivo, Reg. SGD y
+   expediente del documento propietario; para relacionados agrega el Reg. SGD
+   principal. Usa los datos locales, sin consultas adicionales, e indica
+   expediente no disponible cuando falta. Conserva el codigo de error remoto
+   junto con una explicacion; `not_found_or_forbidden` no distingue inexistencia
+   de falta de permiso.
+   Si un manifiesto validado incluye errores, se conserva para diagnostico junto
+   con la solicitud y referencias locales. La ubicacion y retencion se describen
+   en [modelo-datos.md](../../docs/modelo-datos.md). Un fallo al guardar este
+   diagnostico se informa sin interrumpir el procesamiento del lote.
+   Cada mensaje del detalle y de `app.log` lleva etiqueta INFO, OK, AVISO o
+   ERROR. La interfaz agrega azul, verde, amarillo o rojo respectivamente,
+   ajustados al fondo claro u oscuro. Cancelaciones y reintentos son avisos;
+   un archivo ausente localmente es informativo, no un fallo del servidor.
+   Los resumenes con errores se muestran como avisos y conservan sus conteos.
 5. Los adjuntos relacionados se guardan dentro de la carpeta de su principal y
    se prefijan con el nombre del relacionado para evitar colisiones. La
    carpeta base depende del origen del principal: oficina y sin clasificar en

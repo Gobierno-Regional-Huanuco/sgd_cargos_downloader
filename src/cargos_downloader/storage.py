@@ -422,7 +422,8 @@ def read_context(output_dir: Path) -> dict[str, str]:
     return {key.removeprefix("context."): value for key, value in rows}
 
 
-def write_context(output_dir: Path, *, period: int, scope: str, depe_id: int) -> None:
+def write_context(output_dir: Path, *, period: int, scope: str, depe_id: int, snapshot=None,
+                  reset_selection: bool = False) -> None:
     db_path = database_path(output_dir)
     init_database(db_path)
     values = {
@@ -430,7 +431,13 @@ def write_context(output_dir: Path, *, period: int, scope: str, depe_id: int) ->
         "context.scope": scope,
         "context.depe_id": str(depe_id),
     }
+    if snapshot is not None:
+        values = {f"context.{key}": value for key, value in snapshot.items()}
     with closing(sqlite3.connect(db_path)) as connection:
+        if reset_selection:
+            connection.execute("DELETE FROM document_relations")
+            connection.execute("DELETE FROM documents")
+        connection.execute("DELETE FROM metadata WHERE key LIKE 'context.%'")
         connection.executemany(
             "INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)",
             values.items(),
@@ -438,8 +445,10 @@ def write_context(output_dir: Path, *, period: int, scope: str, depe_id: int) ->
         connection.commit()
 
 
-def context_matches(output_dir: Path, *, period: int, scope: str, depe_id: int) -> bool:
+def context_matches(output_dir: Path, *, period: int, scope: str, depe_id: int, snapshot=None) -> bool:
     context = read_context(output_dir)
+    if snapshot is not None:
+        return context == snapshot
     if not context:
         return not database_path(output_dir).exists()
     return context == {"period": str(period), "scope": scope, "depe_id": str(depe_id)}

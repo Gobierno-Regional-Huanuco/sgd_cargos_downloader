@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urljoin
+from cargos_downloader.request_context import parse_bool
 
 import requests
 
@@ -84,8 +85,7 @@ class SgdApiClient:
             params["fecha_desde"] = fecha_desde
         if fecha_hasta:
             params["fecha_hasta"] = fecha_hasta
-        if include_personal:
-            params["include_personal"] = 1
+        params["include_personal"] = int(parse_bool(include_personal))
         if with_total:
             params["with_total"] = 1
         return self._request("GET", "api/cargos/documentos", params=params)
@@ -99,6 +99,7 @@ class SgdApiClient:
         page: int,
         per_page: int,
         include_files: bool = True,
+        include_personal: bool = False,
     ) -> dict[str, Any]:
         return self._request(
             "GET",
@@ -109,6 +110,7 @@ class SgdApiClient:
                 "page": page,
                 "per_page": per_page,
                 "include_files": int(include_files),
+                "include_personal": int(parse_bool(include_personal)),
             },
         )
 
@@ -133,8 +135,7 @@ class SgdApiClient:
             "per_page": per_page,
             "with_total": int(with_total),
         }
-        if include_personal:
-            payload["include_personal"] = 1
+        payload["include_personal"] = parse_bool(include_personal)
         return self._request(
             "POST",
             "api/cargos/documentos/relacionados/batch",
@@ -159,8 +160,7 @@ class SgdApiClient:
         params: dict[str, Any] = {"scope": scope, "depe_id": depe_id}
         if master_id:
             params["master_id"] = master_id
-        if include_personal:
-            params["include_personal"] = 1
+        params["include_personal"] = int(parse_bool(include_personal))
 
         url = self._url(f"api/cargos/archivos/{file_id}/download")
         self._check_cancelled(stopped)

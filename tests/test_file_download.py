@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from cargos_downloader.api import DownloadCancelled, SgdApiClient, SgdApiError
 from cargos_downloader.downloader import DownloadOptions, run_file_download
-from cargos_downloader.storage import file_catalog_path
+from cargos_downloader.storage import file_catalog_path, write_context
 
 
 class LocalDownloadTests(unittest.TestCase):
@@ -20,6 +20,8 @@ class LocalDownloadTests(unittest.TestCase):
         (self.root / "cargos_sgd.sqlite").touch()
         self.options = DownloadOptions("https://sgd.invalid", "test", self.root,
                                        "oficina", 1, 2025, 10, 1000, True, True)
+        write_context(self.root, period=2025, scope="oficina", depe_id=1,
+                      snapshot=self.options.context.metadata())
         self.messages = []
         self.events = []
         for name in ("file_download_sources", "registrant_names"):
@@ -67,7 +69,7 @@ class LocalDownloadTests(unittest.TestCase):
         self.assertEqual(first.files_skipped, 1000)
         self.assertEqual(second.files_skipped, 1000)
         self.assertEqual(before, self.snapshot())
-        self.assertEqual(len(connections), 1)
+        self.assertEqual(len(connections), 2)  # One provenance read and one reused file catalog.
         self.assertLessEqual(sum(sql == "COMMIT" for sql in statements), 5)
         self.assertLess(len(self.messages), 15)
         self.assertLess(len(self.events), 20)
@@ -92,7 +94,7 @@ class LocalDownloadTests(unittest.TestCase):
             self.assertEqual(client.return_value.download_file.call_count, 3)
         self.assertEqual((stats.files_skipped, stats.files_downloaded), (1000, 3))
         self.assertTrue(any("tamano diferente" in line for line in self.messages))
-        self.assertTrue(any("no encontrado" in line for line in self.messages))
+        self.assertTrue(any("archivo ausente en la carpeta local" in line for line in self.messages))
 
     def test_cancel_verification_commits_partial_results_without_network(self):
         tasks = self.tasks(10)
