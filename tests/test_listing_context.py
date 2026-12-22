@@ -1,4 +1,5 @@
 from dataclasses import FrozenInstanceError, replace
+from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -34,6 +35,48 @@ class ListingContextTests(unittest.TestCase):
         with patch("cargos_downloader.downloader.SgdApiClient", return_value=client):
             run_download(options, self.messages.append)
         return client
+
+    def test_records_start_in_2015_and_files_start_in_2023(self):
+        for period in (2015, 2022, 2023):
+            with self.subTest(period=period):
+                options = replace(self.options, period=period)
+                client = self.sync(options, [{"data": [document(period)], "meta": {}}])
+                self.assertEqual(client.documents.call_args.kwargs["fecha_desde"], f"{period}-01-01")
+                self.assertEqual(client.documents.call_args.kwargs["fecha_hasta"], f"{period}-12-31")
+                self.assertEqual(client.documents.call_args.kwargs["include_files"], True)
+                if period < 2023:
+                    with patch("cargos_downloader.downloader.SgdApiClient") as file_client:
+                        with self.assertRaisesRegex(SgdApiError, "desde el periodo 2023"):
+                            run_file_download(options, self.messages.append)
+                        file_client.assert_not_called()
+
+        with patch("cargos_downloader.downloader.SgdApiClient") as client:
+            with self.assertRaisesRegex(SgdApiError, "desde el periodo 2015"):
+                run_download(replace(self.options, period=2014), self.messages.append)
+            client.assert_not_called()
+
+    def test_period_selector_and_file_button_follow_year_boundary(self):
+        from cargos_downloader.ui import MainWindow
+
+        window = Mock(config=AppConfig(period=2023))
+        window.period_combo.findData.return_value = 8
+        MainWindow._load_config_values(window)
+        years = [call.args[1] for call in window.period_combo.addItem.call_args_list]
+        self.assertEqual(years, list(range(2015, date.today().year + 1)))
+        window.period_combo.setCurrentIndex.assert_called_once_with(8)
+
+        window.token = "test"
+        window.office_combo.currentData.return_value = {"depe_id": 45}
+        window._is_downloading.return_value = False
+        window._active_database_has_data.return_value = True
+        window._preview_has_records.return_value = True
+        for period, enabled in ((2022, False), (2023, True)):
+            with self.subTest(period=period):
+                window.period_combo.currentData.return_value = period
+                MainWindow._update_action_buttons(window)
+                window.files_button.setEnabled.assert_called_with(enabled)
+                window.start_button.setEnabled.assert_called_with(True)
+                window.export_button.setEnabled.assert_called_with(True)
 
     def sources(self):
         return file_download_sources(database_path(self.root), period=2026, scope="oficina", depe_id=45)

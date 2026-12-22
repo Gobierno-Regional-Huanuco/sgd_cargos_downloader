@@ -25,6 +25,11 @@ adjuntos de forma reanudable.
 
 1. La base activa pertenece a un usuario, periodo, alcance y oficina. No se
    deben mostrar ni exportar registros de otro contexto.
+   Se pueden sincronizar registros por ano desde 2015. Para periodos anteriores
+   a 2023 se sincronizan registros, incluidos metadatos de adjuntos, y se
+   permite la vista previa y el Excel. La descarga de adjuntos se bloquea antes
+   de verificar el catalogo o consultar archivos al SGD. Desde 2023 se conserva
+   la descarga de adjuntos. Los adjuntos antiguos ya presentes no se eliminan.
    La seleccion tambien queda vinculada al servidor, personales e inclusion de
    relacionados usados al listar. Las opciones del worker son inmutables. Un
    cambio de seleccion invalida la vista previa y exige renovar registros si

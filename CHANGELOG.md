@@ -2,6 +2,14 @@
 
 Este proyecto sigue [Versionado Semantico](https://semver.org/lang/es/).
 
+## 0.5.0-rc.1 - 2026-12-21
+
+- Permite consultar y exportar registros de periodos desde 2015, un ano por vez.
+- Limita la descarga de archivos adjuntos a periodos desde 2023, tanto en la
+  interfaz como en el proceso de descarga, sin borrar adjuntos anteriores.
+- Mantiene el contrato HTTP y el esquema SQLite existentes; la disponibilidad
+  real de registros historicos depende de los datos y permisos del SGD.
+
 ## 0.4.0-rc.1 - 2026-12-11
 
 - Conserva el contexto efectivo del listado (personales, oficina, servidor e

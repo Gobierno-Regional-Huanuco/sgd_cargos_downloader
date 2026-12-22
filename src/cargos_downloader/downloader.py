@@ -41,6 +41,8 @@ EXTERNAL_FILES_DIR = "_EXTERNOS"
 PERSONAL_FILES_DIR = "_PERSONALES"
 UNKNOWN_REGISTRANT_DIR = "SIN USUARIO"
 NO_NUMBER_RANGE = "SIN NUMERO"
+MIN_RECORD_PERIOD = 2015
+MIN_FILE_PERIOD = 2023
 
 
 @dataclass(frozen=True)
@@ -215,6 +217,8 @@ def run_download(
     stopped: Callable[[], bool] | None = None,
     progress: Callable[[int, int, str], None] | None = None,
 ) -> DownloadStats:
+    if options.period < MIN_RECORD_PERIOD:
+        raise SgdApiError(f"Los registros solo estan disponibles desde el periodo {MIN_RECORD_PERIOD}.")
     log("Preparando base local...")
     previous = read_context(options.output_dir)
     current = options.context.metadata()
@@ -577,6 +581,8 @@ def run_file_download(
     progress: Callable[[int, int, str], None] | None = None,
 ) -> FileDownloadStats:
     """Downloads attachments already recorded locally without re-querying document lists."""
+    if options.period < MIN_FILE_PERIOD:
+        raise SgdApiError(f"La descarga de archivos solo esta disponible desde el periodo {MIN_FILE_PERIOD}.")
     db_path = database_path(options.output_dir)
     if not db_path.exists():
         raise SgdApiError("No existe una base local para el contexto seleccionado.")

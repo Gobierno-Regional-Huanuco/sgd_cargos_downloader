@@ -39,7 +39,13 @@ from PySide6.QtWidgets import (
 from cargos_downloader import __version__
 from cargos_downloader.api import SgdApiClient, SgdApiError
 from cargos_downloader.config import APP_DIR, AppConfig, load_config, save_config
-from cargos_downloader.downloader import DownloadOptions, run_download, run_file_download
+from cargos_downloader.downloader import (
+    MIN_FILE_PERIOD,
+    MIN_RECORD_PERIOD,
+    DownloadOptions,
+    run_download,
+    run_file_download,
+)
 from cargos_downloader.excel_exporter import (
     classification_warning_message,
     export_report,
@@ -430,7 +436,7 @@ class MainWindow(QMainWindow):
     def _load_config_values(self) -> None:
         self.username.setText(self.config.last_username)
         self.period_combo.clear()
-        for year in range(2023, date.today().year + 1):
+        for year in range(MIN_RECORD_PERIOD, date.today().year + 1):
             self.period_combo.addItem(str(year), year)
         period_index = self.period_combo.findData(self.config.period)
         self.period_combo.setCurrentIndex(max(0, period_index))
@@ -567,7 +573,11 @@ class MainWindow(QMainWindow):
         has_data = self._active_database_has_data()
         self.start_button.setEnabled(logged_in and has_office and not downloading)
         self.export_button.setEnabled(logged_in and has_office and has_data and self._preview_has_records() and not downloading)
-        self.files_button.setEnabled(logged_in and has_office and has_data and not downloading)
+        allows_files = int(self.period_combo.currentData() or self.config.period) >= MIN_FILE_PERIOD
+        self.files_button.setEnabled(logged_in and has_office and has_data and allows_files and not downloading)
+        self.files_button.setToolTip(
+            "" if allows_files else f"Los archivos solo se descargan desde el periodo {MIN_FILE_PERIOD}."
+        )
         self.clear_db_button.setEnabled(logged_in and has_office and has_data and not downloading)
         self.cancel_button.setEnabled(downloading)
         if downloading:
@@ -730,7 +740,10 @@ class MainWindow(QMainWindow):
         self._append_log(f"Iniciando descarga de registros del periodo {self.config.period}.")
         self._clear_preview()
         self._append_log(f"Carpeta activa: {output}")
-        self._append_log("Los archivos se descargan despues, desde la base local, con 'Descargar archivos'.")
+        if self.config.period >= MIN_FILE_PERIOD:
+            self._append_log("Los archivos se descargan despues, desde la base local, con 'Descargar archivos'.")
+        else:
+            self._append_log(f"Para este periodo solo se descargan registros; archivos desde {MIN_FILE_PERIOD}.")
 
         self.worker = DownloadThread(options)
         self.worker.log_message.connect(self._append_log)
@@ -741,6 +754,12 @@ class MainWindow(QMainWindow):
         self._update_action_buttons()
 
     def start_file_download(self) -> None:
+        if int(self.period_combo.currentData() or self.config.period) < MIN_FILE_PERIOD:
+            QMessageBox.information(
+                self, "Descargar archivos",
+                f"Los archivos solo se descargan desde el periodo {MIN_FILE_PERIOD}.",
+            )
+            return
         if not self.token:
             QMessageBox.warning(self, "Descargar archivos", "Debe iniciar sesion.")
             return

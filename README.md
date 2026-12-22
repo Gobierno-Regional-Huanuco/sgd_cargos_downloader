@@ -147,7 +147,9 @@ filas por hoja; el Excel exporta todos los registros principales.
 - `Cambiar usuario` elimina las bases locales del usuario activo antes de
   permitir ingresar otro usuario.
 - El log persistente queda en `%USERPROFILE%\.sgd_cargos_downloader\app.log`.
-- El periodo disponible empieza en 2023 y se consulta como rango anual completo.
+- El periodo disponible empieza en 2015 y se consulta como rango anual completo.
+  Entre 2015 y 2022 se descargan registros para vista previa y Excel, sin bajar
+  archivos adjuntos. Desde 2023 tambien se habilita `Descargar archivos`.
 - El reporte clasifica como `Digital` los documentos con archivos y como
   `Fisico` los documentos sin archivos.
 - La columna `Expediente y Documento` usa `docu_idexma / iddocumento`.

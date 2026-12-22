@@ -51,11 +51,13 @@ Usuario
 2. El usuario inicia sesion ante el SGD y selecciona oficina, alcance y periodo.
 3. `Descargar registros` consulta principales por paginas y relacionados por
    lotes, guardandolos en `cargos_sgd.sqlite`.
-4. `Descargar archivos` usa los arreglos `files` guardados, verifica primero los
-   destinos locales y despues descarga solo los pendientes. Reutiliza una
+4. Desde el periodo 2023, `Descargar archivos` usa los arreglos `files` guardados,
+   verifica primero los destinos locales y despues descarga solo los pendientes.
+   Reutiliza una
    conexion a `descargas_archivos.sqlite` y agrupa las confirmaciones locales.
    Si quedan pendientes negocia lotes v1 de hasta 10; conserva GET individual
-   segun las reglas de compatibilidad de [api.md](api.md).
+   segun las reglas de compatibilidad de [api.md](api.md). Para periodos
+   anteriores solo se sincronizan registros.
 5. `Exportar Excel` genera un unico reporte de principales por tipo documental,
    con una hoja de externos y columnas de origen y usuario que registra. La
    clasificacion compartida por Excel y adjuntos vive en `classification.py`.
